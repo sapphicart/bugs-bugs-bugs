@@ -57,3 +57,14 @@ CREATE TABLE IF NOT EXISTS {schema}.sessions (
   expires_at timestamptz NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sessions_expires_idx ON {schema}.sessions (expires_at);
+
+-- Personal tokens for the Claude connector (/mcp). Only a SHA-256 hash is stored, as for sessions.
+CREATE TABLE IF NOT EXISTS {schema}.api_tokens (
+  id           bigserial PRIMARY KEY,
+  user_id      bigint NOT NULL REFERENCES {schema}.users(id) ON DELETE CASCADE,
+  name         text NOT NULL CHECK (length(btrim(name)) BETWEEN 1 AND 100),
+  token_hash   text NOT NULL UNIQUE,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  last_used_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS api_tokens_user_idx ON {schema}.api_tokens (user_id);

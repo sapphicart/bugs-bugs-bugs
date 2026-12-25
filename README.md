@@ -15,6 +15,7 @@ PostgreSQL. Users sign in with [authentik](https://goauthentik.io/).
 - Assignment: a user can assign an issue to themselves. Only the assignee can remove the assignment.
 - Comments on issues. Only the author can delete a comment.
 - Light and dark colours.
+- A connector for Claude: users tell Claude about a problem in a chat, and Claude files the issue.
 
 ## Development environment
 
@@ -81,6 +82,36 @@ without a page reload.
 
 The username comes from the `preferred_username` claim.
 
+## Claude connector
+
+The app is an MCP server at `/mcp`. It has three tools: `list_projects`, `search_bugs` and `create_bug`.
+Claude saves an issue at once, with the signed-in user as the reporter. If a similar unfinished issue exists in the project,
+the app does not save the new one. It returns the similar issues, and Claude asks the user.
+
+### Claude Code
+
+1. Open **Connect Claude** in the app and create a token.
+2. Run the command that the page shows.
+3. In a chat, write for example: `File a bug for <project>: the search page is empty.`
+
+### claude.ai and Claude Desktop (optional)
+
+These clients sign in with OAuth.
+
+1. In authentik, make an OAuth2/OpenID provider (public client, with a signing key) and an application for it.
+2. Add the redirect URI `https://claude.ai/api/mcp/auth_callback`.
+3. Add the scopes `openid`, `profile`, `email` and `offline_access`.
+4. Set `PUBLIC_URL`, `MCP_OIDC_ISSUER` and `MCP_OIDC_CLIENT_ID`. The **Connect Claude** page then shows the steps for users.
+
+### Behind a sign-in proxy
+
+Claude cannot use a sign-in page. Let these two paths, and no others, go to the app without the proxy sign-in:
+
+- `/mcp`
+- `/.well-known/oauth-protected-resource/mcp`
+
+These paths do not read the `X-Authentik-*` headers. `/mcp` accepts only a personal token or a valid authentik access token.
+
 ## Deployment
 
 The `Dockerfile` makes a Next.js standalone image that listens on port 3000. The image is not built or tested in Docker yet.
@@ -99,6 +130,8 @@ The `Dockerfile` makes a Next.js standalone image that listens on port 3000. The
 | `DB_SCHEMA` | `bugtracker_prod` in production, `bugtracker_dev` in all other environments | Schema for the tables |
 | `NEXT_BASE_PATH` | empty | Path prefix, set at build time or dev start |
 | `DEV_ORIGINS` | `127.0.0.1` | Host names that can use the dev server through a proxy, separated by commas |
+| `PUBLIC_URL` | from the request | Public address of the app, for links in Claude's answers. Necessary for `oidc` mode and `MCP_OIDC_ISSUER` |
+| `MCP_OIDC_ISSUER`, `MCP_OIDC_CLIENT_ID` | empty | OAuth sign-in for the Claude connector (refer to "Claude connector") |
 | `SESSION_DAYS` | `7` | Duration of a sign-in in `oidc` mode |
 | `AUTH_LOGOUT_URL` | `/outpost.goauthentik.io/sign_out` | Sign-out address in `header` mode |
 
@@ -118,4 +151,5 @@ the security headers and the `oidc` sign-in against a local stand-in for authent
 
 - React adds all user text as text, not as HTML. The app sets a Content-Security-Policy and other security headers.
 - Requests that change data must have the header `X-Requested-With: bugtracker`. This stops cross-site request forgery.
+- Personal tokens for Claude work only at `/mcp`. The database keeps only their SHA-256 hash. The owner can revoke a token.
 - All SQL uses parameters. Type, status and priority values are also checked in the database.

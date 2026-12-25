@@ -16,6 +16,8 @@ export interface Config {
   logoutUrl: string;
   devUser: string;
   sessionDays: number;
+  publicUrl?: string;
+  mcpOauth?: { issuer: string; clientIds: string[] };
   oidc?: {
     issuer: string;
     clientId: string;
@@ -25,6 +27,13 @@ export interface Config {
     sessionSecret: string;
     secureCookies: boolean;
   };
+}
+
+// PUBLIC_URL without the last slash. A wrong value would put wrong links in Claude's answers.
+function publicUrlFrom(env: NodeJS.ProcessEnv): string | undefined {
+  if (!env.PUBLIC_URL) return undefined;
+  if (!/^https?:\/\/[^\s/]+(\/\S*)?$/.test(env.PUBLIC_URL)) throw new Error('PUBLIC_URL must be an http(s) address');
+  return env.PUBLIC_URL.replace(/\/+$/, '');
 }
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
@@ -61,7 +70,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     logoutUrl: env.AUTH_LOGOUT_URL || '/outpost.goauthentik.io/sign_out',
     devUser: env.DEV_USER || 'dev',
     sessionDays,
+    publicUrl: publicUrlFrom(env),
   };
+
+  // Optional OAuth sign-in for the Claude connector (/mcp). Personal tokens work without it.
+  if (env.MCP_OIDC_ISSUER || env.MCP_OIDC_CLIENT_ID) {
+    if (!cfg.publicUrl) throw new Error('MCP_OIDC_ISSUER needs PUBLIC_URL');
+    cfg.mcpOauth = {
+      issuer: required(env, 'MCP_OIDC_ISSUER').replace(/\/+$/, '') + '/',
+      clientIds: required(env, 'MCP_OIDC_CLIENT_ID').split(',').map((s) => s.trim()).filter(Boolean),
+    };
+  }
 
   if (authMode === 'oidc') {
     const publicUrl = required(env, 'PUBLIC_URL').replace(/\/+$/, '');

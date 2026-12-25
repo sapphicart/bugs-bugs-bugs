@@ -11,6 +11,7 @@ export function NavLinks() {
     { href: '/', label: 'Dashboard', active: pathname === '/' },
     { href: '/bugs', label: 'All issues', active: pathname === '/bugs' && assignee !== 'me' },
     { href: '/bugs?assignee=me', label: 'Assigned to me', active: pathname === '/bugs' && assignee === 'me' },
+    { href: '/connect', label: 'Connect Claude', active: pathname === '/connect' },
   ];
   return (
     <nav className="hidden gap-4 text-sm sm:flex">

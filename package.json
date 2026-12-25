@@ -12,13 +12,16 @@
     "test": "NEXT_DIST_DIR=.test-build next build && node --test --test-timeout=120000 test/*.test.mjs"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "jose": "^6.3.1",
     "next": "16.5.3",
     "pg": "^8.23.1",
     "pgpass": "^1.0.5",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-icons": "^5.7.0",
-    "server-only": "^0.0.1"
+    "server-only": "^0.0.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",

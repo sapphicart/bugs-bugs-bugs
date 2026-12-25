@@ -10,6 +10,9 @@ import net from 'node:net';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import pg from 'pg';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 process.env.PGHOST ??= '127.0.0.1';
 const dbName = process.env.DB_NAME || 'ws_shru';
@@ -75,8 +78,8 @@ test('tables are created in DB_SCHEMA only, without project_groups', async () =>
   const { rows } = await db.query(
     `SELECT table_schema, table_name FROM information_schema.tables
       WHERE table_schema IN ($1, 'public')
-        AND table_name IN ('users', 'project_groups', 'projects', 'bugs', 'comments', 'sessions')`, [schema]);
-  assert.deepEqual(rows.map((r) => r.table_name).sort(), ['bugs', 'comments', 'projects', 'sessions', 'users']);
+        AND table_name IN ('users', 'project_groups', 'projects', 'bugs', 'comments', 'sessions', 'api_tokens')`, [schema]);
+  assert.deepEqual(rows.map((r) => r.table_name).sort(), ['api_tokens', 'bugs', 'comments', 'projects', 'sessions', 'users']);
   assert.ok(rows.every((r) => r.table_schema === schema), JSON.stringify(rows));
 });
 
@@ -349,5 +352,160 @@ test('fonts come through the app and the storage address stays on the server', a
   } finally {
     storage.closeAllConnections();
     storage.close();
+  }
+});
+
+// ---------- Claude connector (/mcp) ----------
+
+async function connect(appBase, token) {
+  const client = new Client({ name: 'test', version: '1' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${appBase}/mcp`),
+    { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
+  const tool = async (name, args = {}) => {
+    const r = await client.callTool({ name, arguments: args });
+    return { text: r.content[0].text, isError: !!r.isError };
+  };
+  return { client, tool };
+}
+const initialize = {
+  jsonrpc: '2.0', id: 1, method: 'initialize',
+  params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } },
+};
+const rawMcp = (appBase, headers = {}, body = initialize) => fetch(`${appBase}/mcp`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
+  body: JSON.stringify(body),
+});
+
+test('connector: personal token, tools, revoke', async () => {
+  const project = (await call('dana', 'POST', '/api/projects', { name: 'WebShop' })).body;
+  assert.equal((await call(null, 'POST', '/api/tokens', { name: 'x' })).status, 401);
+  assert.equal((await call('dana', 'POST', '/api/tokens', { name: 'x' }, { 'x-requested-with': 'no' })).status, 403);
+  assert.equal((await call('dana', 'POST', '/api/tokens', { name: ' ' })).status, 400);
+  const made = await call('dana', 'POST', '/api/tokens', { name: 'laptop' });
+  assert.equal(made.status, 201);
+  const { token, id } = made.body;
+  assert.match(token, /^bt_[A-Za-z0-9_-]{43}$/);
+  const stored = JSON.stringify((await db.query(sql('SELECT * FROM {schema}.api_tokens'))).rows);
+  assert.ok(!stored.includes(token), 'raw token is not stored');
+  const listed = await call('dana', 'GET', '/api/tokens');
+  assert.deepEqual(Object.keys(listed.body[0]).sort(), ['created_at', 'id', 'last_used_at', 'name']);
+
+  // No access without a good token; the proxy headers count for nothing here.
+  for (const h of [{}, { 'x-authentik-username': 'dana' }, { authorization: 'Bearer bt_wrong' }, { authorization: `Basic ${token}` },
+    { authorization: 'Bearer a.b.c' }]) {
+    const r = await rawMcp(base, h);
+    assert.equal(r.status, 401, JSON.stringify(h));
+    assert.equal(r.headers.get('www-authenticate'), 'Bearer');
+  }
+  // A token works only at /mcp.
+  assert.equal((await call(null, 'GET', '/api/me', undefined, { authorization: `Bearer ${token}` })).status, 401);
+  assert.equal((await fetch(`${base}/mcp`, { headers: { authorization: `Bearer ${token}` } })).status, 405);
+  assert.equal((await fetch(`${base}/.well-known/oauth-protected-resource/mcp`)).status, 404);
+  assert.equal((await rawMcp(base, { authorization: `Bearer ${token}` }, { ...initialize, pad: 'x'.repeat(200 * 1024) })).status, 413);
+
+  const { client, tool } = await connect(base, token);
+  assert.match(client.getInstructions(), /Do not ask the user to confirm/);
+  assert.deepEqual((await client.listTools()).tools.map((t) => t.name).sort(), ['create_bug', 'list_projects', 'search_bugs']);
+  assert.match((await tool('list_projects')).text, /WebShop: 0 open/);
+
+  const saved = await tool('create_bug', {
+    project: 'web shop', title: 'District page shows 502 for Patna', description: 'Opened the page, got 502.', priority: 'high',
+  });
+  assert.equal(saved.isError, false, saved.text);
+  const bugId = Number(/^Saved: #(\d+) /.exec(saved.text)[1]);
+  assert.ok(saved.text.endsWith(`${base}/bugs/${bugId}`), saved.text);
+  const bug = (await call('dana', 'GET', `/api/bugs/${bugId}`)).body;
+  assert.equal(bug.project_id, project.id);
+  assert.equal(bug.reporter.username, 'dana');
+  assert.equal(bug.type, 'bug');
+  assert.equal(bug.priority, 'high');
+  assert.equal(bug.status, 'open');
+  assert.equal(bug.assignee, null);
+
+  // A similar title is held back until the user says that it is different.
+  const again = { project: 'WebShop', title: 'Patna district page shows a 502 error', description: '', assign_to_me: true, type: 'task' };
+  const held = await tool('create_bug', again);
+  assert.match(held.text, new RegExp(`^NOT SAVED[^]*#${bugId} `));
+  const count = async () => (await call('dana', 'GET', `/api/bugs?project=${project.id}`)).body.length;
+  assert.equal(await count(), 1);
+  assert.match((await tool('create_bug', { ...again, allow_similar: true })).text, /^Saved: .*task, open, medium, assigned to dana/);
+  assert.match((await tool('create_bug', { project: 'WebShop', title: 'Dark mode', description: '', type: 'feature' })).text, /^Saved/);
+  assert.equal(await count(), 3);
+
+  // Mistakes come back as readable errors and save nothing.
+  const wrong = await tool('create_bug', { project: 'Shop', title: 'x y z', description: '' });
+  assert.equal(wrong.isError, true);
+  assert.match(wrong.text, /No project "Shop"\. Projects: .*WebShop/);
+  assert.equal((await tool('create_bug', { project: 'WebShop', title: 'x', description: '', type: 'epic' })).isError, true);
+  assert.equal((await tool('create_bug', { project: 'WebShop', title: '   ', description: '' })).isError, true);
+  assert.equal(await count(), 3);
+
+  assert.match((await tool('search_bugs', { query: 'patna', project: 'WebShop' })).text, /502/);
+  assert.equal((await tool('search_bugs', { assigned_to_me: true })).text.split('\n').length, 1);
+  assert.equal((await tool('search_bugs', { status: ['closed'], project: 'WebShop' })).text, 'No issues found.');
+
+  const page = await (await fetch(`${base}/connect`, { headers: { 'x-authentik-username': 'dana' } })).text();
+  assert.match(page, /laptop/);
+  assert.ok(!page.includes(token) && !page.includes('claude.ai and Claude Desktop'));
+
+  // Only the owner can revoke; after that the token is dead.
+  assert.equal((await call('eve', 'DELETE', `/api/tokens/${id}`)).status, 404);
+  assert.equal((await call('dana', 'DELETE', `/api/tokens/${id}`)).status, 204);
+  assert.equal((await rawMcp(base, { authorization: `Bearer ${token}` })).status, 401);
+
+  for (let i = 0; i < 10; i++) assert.equal((await call('eve', 'POST', '/api/tokens', { name: `t${i}` })).status, 201);
+  assert.equal((await call('eve', 'POST', '/api/tokens', { name: 'too many' })).status, 409);
+});
+
+test('connector: authentik access token (claude.ai)', async () => {
+  const { publicKey, privateKey } = await generateKeyPair('RS256');
+  const other = await generateKeyPair('RS256');
+  const jwk = { ...(await exportJWK(publicKey)), kid: 'k1', alg: 'RS256', use: 'sig' };
+  const idp = http.createServer((req, res) => {
+    res.statusCode = req.url === '/o/bugs-mcp/jwks/' ? 200 : 404;
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ keys: [jwk] }));
+  });
+  await new Promise((r) => idp.listen(0, '127.0.0.1', r));
+  const issuer = `http://127.0.0.1:${idp.address().port}/o/bugs-mcp/`;
+  const jwt = (over = {}, key = privateKey, exp = '5m') => new SignJWT({ preferred_username: 'frank', email: 'frank@example.org', ...over })
+    .setProtectedHeader({ alg: 'RS256', kid: 'k1' }).setSubject('u9').setIssuedAt()
+    .setIssuer(over.iss ?? issuer).setAudience(over.aud ?? 'bugs-mcp').setExpirationTime(exp).sign(key);
+  try {
+    const app = await startApp({
+      AUTH_MODE: 'header', PUBLIC_URL: 'https://bugs.example/', MCP_OIDC_ISSUER: issuer.slice(0, -1), MCP_OIDC_CLIENT_ID: 'bugs-mcp',
+    });
+    const none = await rawMcp(app.base);
+    assert.equal(none.status, 401);
+    assert.equal(none.headers.get('www-authenticate'),
+      'Bearer resource_metadata="https://bugs.example/.well-known/oauth-protected-resource/mcp"');
+    const meta = await (await fetch(`${app.base}/.well-known/oauth-protected-resource/mcp`)).json();
+    assert.equal(meta.resource, 'https://bugs.example/mcp');
+    assert.deepEqual(meta.authorization_servers, [issuer]);
+
+    const refused = {
+      'other application': await jwt({ aud: 'another-app' }),
+      'other issuer': await jwt({ iss: 'http://evil.example/' }),
+      'wrong key': await jwt({}, other.privateKey),
+      expired: await jwt({}, privateKey, '-5m'),
+      'no username': await jwt({ preferred_username: undefined }),
+      'no signature': `${Buffer.from('{"alg":"none"}').toString('base64url')}.${(await jwt()).split('.')[1]}.x`,
+    };
+    for (const [why, t] of Object.entries(refused)) {
+      assert.equal((await rawMcp(app.base, { authorization: `Bearer ${t}` })).status, 401, why);
+    }
+
+    await call('frank', 'POST', '/api/projects', { name: 'OAuth project' });
+    const { tool } = await connect(app.base, await jwt());
+    const saved = await tool('create_bug', { project: 'OAuth project', title: 'From claude.ai', description: 'd' });
+    assert.match(saved.text, /^Saved: .* https:\/\/bugs\.example\/bugs\/\d+$/);
+    const bug = (await call('frank', 'GET', '/api/bugs?q=From claude.ai')).body[0];
+    assert.equal(bug.reporter.username, 'frank', 'the same user as in the web app');
+    const page = await (await fetch(`${app.base}/connect`, { headers: { 'x-authentik-username': 'frank' } })).text();
+    assert.match(page, /claude\.ai and Claude Desktop/);
+  } finally {
+    idp.closeAllConnections();
+    idp.close();
   }
 });

@@ -320,6 +320,29 @@ export async function createBug(user: User, projectId: number, body: unknown): P
   return getBug(rows[0].id);
 }
 
+const STOP_WORDS = new Set(['the', 'and', 'for', 'with', 'from', 'that', 'this', 'when', 'not', 'does', 'are', 'was', 'has', 'have']);
+const titleWords = (s: string) =>
+  new Set((s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => w.length > 2 && !STOP_WORDS.has(w)));
+
+// Unfinished bugs of a project whose title shares most of its words with this title.
+export async function similarBugs(projectId: number, title: string): Promise<Bug[]> {
+  const { rows } = await query<Bug>(
+    `${BUG_SELECT} WHERE b.project_id = $1 AND b.status IN ('open', 'in_progress') ${BUG_ORDER}`, [projectId]);
+  const same = title.trim().toLowerCase();
+  const want = titleWords(title);
+  return rows
+    .map((bug) => {
+      if (bug.title.toLowerCase() === same) return { bug, score: 1 };
+      const have = titleWords(bug.title);
+      const shared = [...want].filter((w) => have.has(w)).length;
+      return { bug, score: shared < 2 ? 0 : shared / (want.size + have.size - shared) };
+    })
+    .filter((x) => x.score >= 0.5)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 5)
+    .map((x) => x.bug);
+}
+
 export async function updateBug(id: number, body: unknown): Promise<Bug> {
   const b = asObject(body);
   const sets: string[] = [];
