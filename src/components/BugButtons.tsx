@@ -1,5 +1,5 @@
 'use client';
-import { useState, type FormEvent } from 'react';
+import { useState, type SubmitEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/client-api';
 import { PRIORITIES, PRIORITY_LABEL, TYPES, TYPE_LABEL } from '@/lib/constants';
@@ -14,7 +14,7 @@ export function NewBugButton({ projectId, projects }: { projectId?: number; proj
   const router = useRouter();
   const noProjects = !projectId && (!projects || projects.length === 0);
 
-  async function submit(e: FormEvent<HTMLFormElement>) {
+  async function submit(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     const fd = new FormData(e.currentTarget);
     const pid = projectId ?? Number(fd.get('project'));
@@ -92,7 +92,7 @@ export function EditBugButton({ bug }: { bug: { id: number; title: string; descr
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const router = useRouter();
-  async function submit(e: FormEvent<HTMLFormElement>) {
+  async function submit(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     const fd = new FormData(e.currentTarget);
     setBusy(true);
