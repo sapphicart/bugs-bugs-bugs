@@ -1,0 +1,9 @@
+node_modules
+.next*
+.test-build
+.git
+.env*
+test
+scripts
+db/feedback
+*.md
