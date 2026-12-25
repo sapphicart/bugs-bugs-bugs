@@ -1,0 +1,53 @@
+@import "tailwindcss";
+
+@theme {
+  /* Button palette */
+  --color-brand-pink: #F22283;
+  --color-brand-magenta: #BF2A7C;
+  --color-brand-purple: #3E2359;
+  --color-brand-ink: #041626;
+  --color-brand-salmon: #F29494;
+  /* Page colours, made from the palette. The dark values are set below. */
+  --color-page: #F8F5FA;     /* page background: light purple tint */
+  --color-surface: #FFFFFF;  /* header, sidebar, cards, dialogs, fields */
+  --color-line: #DAD2E2;     /* borders */
+  --color-fg: #041626;       /* text: ink */
+  --color-muted: #645276;    /* secondary text: purple, lighter */
+  --color-hover: #FCE4E4;    /* hover and selected rows: salmon tint */
+}
+
+/* The @font-face rules are in src/lib/fonts.ts. */
+@theme inline {
+  --font-sans: "App Helvetica", Helvetica, "Helvetica Neue", Arial, sans-serif;
+  --font-heading: "App Lausanne", "App Helvetica", Helvetica, Arial, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-page: #041626;    /* ink */
+    --color-surface: #101A35; /* ink with some purple */
+    --color-line: #4D3470;    /* purple, lighter */
+    --color-fg: #FAF3F6;
+    --color-muted: #D6A9B3;   /* salmon, greyer */
+    --color-hover: #3E2359;   /* purple */
+  }
+}
+
+@layer base {
+  html { color-scheme: light dark; }
+  body { @apply bg-page text-fg; }
+  h1, h2, h3, h4, h5, h6 { font-family: var(--font-heading); }
+  button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
+}
+
+@layer components {
+  /* Buttons use the brand palette. Each text/background pair has a contrast of 4.5:1 or more.
+     Light page: purple text on white; primary = white on magenta, purple on hover.
+     Dark page:  salmon text on ink;   primary = ink on salmon, white on hover. */
+  .btn { @apply inline-flex items-center gap-1.5 rounded-md border border-brand-purple bg-white px-3 py-1.5 text-sm font-semibold text-brand-purple shadow-xs transition hover:bg-brand-purple hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-pink disabled:opacity-50 dark:border-brand-salmon dark:bg-brand-ink dark:text-brand-salmon dark:hover:bg-brand-salmon dark:hover:text-brand-ink; }
+  .btn-primary { @apply border-brand-magenta bg-brand-magenta text-white hover:border-brand-purple hover:bg-brand-purple dark:border-brand-salmon dark:bg-brand-salmon dark:text-brand-ink dark:hover:border-white dark:hover:bg-white dark:hover:text-brand-ink; }
+  .btn-sm { @apply px-2 py-1 text-xs; }
+  .field { @apply rounded-md border border-line bg-surface px-2.5 py-1.5 text-sm text-fg shadow-xs focus:border-brand-magenta dark:focus:border-brand-salmon focus:outline-none focus:ring-2 focus:ring-brand-magenta/30 dark:focus:ring-brand-salmon/30; }
+  .card { @apply rounded-xl border border-line bg-surface; }
+  .label { @apply text-xs font-medium uppercase tracking-wide text-muted; }
+}
