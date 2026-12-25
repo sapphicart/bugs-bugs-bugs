@@ -6,6 +6,7 @@ import { config } from '@/lib/config';
 import { FONT_FACE_CSS } from '@/lib/fonts';
 import { getUser } from '@/lib/session';
 import { listProjects, sidebarStats } from '@/lib/service';
+import { Logo } from '@/components/Logo';
 import { NavLinks, ProjectLink, SignOutButton } from '@/components/Nav';
 import { NewProjectButton } from '@/components/ProjectButtons';
 import { SignInRedirect } from '@/components/SignInRedirect';
@@ -21,9 +22,8 @@ const PRIORITY_CARDS: [Priority, string][] = [
 const pad = (n: number) => String(n).padStart(2, '0');
 
 export const metadata: Metadata = {
-  title: 'Bug tracker',
+  title: 's1dlabs bug tracker',
   description: 'Projects, bugs and other issues',
-  icons: { icon: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%234f46e5'/%3E%3C/svg%3E" },
 };
 
 export default async function RootLayout({ children }: LayoutProps<'/'>) {
@@ -58,7 +58,10 @@ async function Shell({ userName, children }: { userName: string; children: React
       <div className="flex min-h-screen flex-col">
         <header className="sticky top-0 z-10 flex h-14 items-center gap-6 border-b border-line bg-surface/90 px-5 backdrop-blur">
           <SidebarToggle />
-          <Link href="/" className="font-heading font-bold">s1dlabs bug tracker</Link>
+          <Link href="/" className="flex items-center gap-2 font-heading font-bold">
+            <Logo className="size-7 shrink-0" />
+            s1dlabs bug tracker
+          </Link>
           <Suspense fallback={<nav className="hidden sm:flex" />}><NavLinks /></Suspense>
           <div className="ml-auto flex items-center gap-3 text-sm text-muted">
             <span>{userName}</span>
@@ -68,7 +71,7 @@ async function Shell({ userName, children }: { userName: string; children: React
         <div className="flex flex-1 flex-col md:flex-row">
           <Sidebar>
             <Link href="/" className="mb-4 block border-b border-line pb-4 font-heading text-2xl font-bold leading-tight">
-              Bug Tracking<br />System
+              let&apos;s eat bugs
             </Link>
 
             <dl className="space-y-2 border-b border-line py-4 text-sm font-semibold">
