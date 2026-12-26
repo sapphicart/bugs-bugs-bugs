@@ -3,11 +3,14 @@ import { useState, type SubmitEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/client-api';
 import { PRIORITIES, PRIORITY_LABEL, TYPES, TYPE_LABEL } from '@/lib/constants';
+import { AssigneeOptions, type UserOption } from './AssigneeOptions';
 import { Field, FormError, Modal } from './Modal';
 
 interface ProjectOption { id: number; name: string }
 
-export function NewBugButton({ projectId, projects }: { projectId?: number; projects?: ProjectOption[] }) {
+export function NewBugButton({ projectId, projects, users, meId }: {
+  projectId?: number; projects?: ProjectOption[]; users: UserOption[]; meId: number;
+}) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -26,7 +29,7 @@ export function NewBugButton({ projectId, projects }: { projectId?: number; proj
         description: fd.get('description'),
         type: fd.get('type'),
         priority: fd.get('priority'),
-        assign_to_me: fd.get('assign_to_me') === 'on',
+        assignee_id: fd.get('assignee') ? Number(fd.get('assignee')) : null,
       });
       setOpen(false);
       router.push(`/bugs/${bug.id}`);
@@ -73,9 +76,11 @@ export function NewBugButton({ projectId, projects }: { projectId?: number; proj
             <textarea name="description" maxLength={20000} rows={5} className="field"
               placeholder="Steps to reproduce, expected result, actual result" />
           </Field>
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" name="assign_to_me" className="size-4 accent-brand-magenta dark:accent-brand-salmon" /> Assign to me
-          </label>
+          <Field label="Assignee">
+            <select name="assignee" defaultValue="" className="field">
+              <AssigneeOptions users={users} meId={meId} />
+            </select>
+          </Field>
           <FormError message={error} />
           <div className="flex justify-end gap-2">
             <button type="button" className="btn" onClick={() => setOpen(false)} disabled={busy}>Cancel</button>

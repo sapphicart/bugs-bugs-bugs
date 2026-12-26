@@ -55,7 +55,7 @@ export default async function ProjectPage(props: PageProps<'/projects/[id]'>) {
         </div>
         <div className="flex gap-2">
           <EditProjectButton project={{ id: project.id, name: project.name, description: project.description }} />
-          <NewBugButton projectId={project.id} />
+          <NewBugButton projectId={project.id} users={users} meId={user.id} />
         </div>
       </div>
       <Filters path={`/projects/${project.id}`} values={values} users={users} />

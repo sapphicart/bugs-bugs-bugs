@@ -123,7 +123,7 @@ test('full flow: project, typed issues, assign, status, comments, pages', async 
   assert.match(b.body.created_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
 
   const d = await call('alice', 'POST', `/api/projects/${p.body.id}/bugs`,
-    { title: '<img src=x onerror=alert(1)>', type: 'design', priority: 'low', assign_to_me: true });
+    { title: '<img src=x onerror=alert(1)>', type: 'design', priority: 'low', assignee_id: me.body.user.id });
   assert.equal(d.status, 201);
   assert.equal(d.body.type, 'design');
   assert.equal(d.body.assignee.username, 'alice');
@@ -138,10 +138,21 @@ test('full flow: project, typed issues, assign, status, comments, pages', async 
   assert.equal((await call('alice', 'PATCH', `/api/bugs/${b.body.id}`, { type: 'nope' })).status, 400);
   await call('alice', 'PATCH', `/api/bugs/${b.body.id}`, { type: 'bug' });
 
-  // bob assigns himself; alice cannot unassign bob
-  const a = await call('bob', 'POST', `/api/bugs/${b.body.id}/assign`);
-  assert.equal(a.body.assignee.username, 'bob');
-  assert.equal((await call('alice', 'POST', `/api/bugs/${b.body.id}/unassign`)).status, 403);
+  // Any user can assign any user, and remove any assignment.
+  const bob = (await call('bob', 'GET', '/api/me')).body.user;
+  const assign = (who, assignee_id) => call(who, 'PATCH', `/api/bugs/${b.body.id}`, { assignee_id });
+  assert.equal((await assign('alice', bob.id)).body.assignee.username, 'bob');
+  assert.equal((await assign('carl', null)).body.assignee, null, 'a third user removes it');
+  const forBob = await call('alice', 'POST', `/api/projects/${p.body.id}/bugs`, { title: 'For bob', status: 'closed', assignee_id: bob.id });
+  assert.equal(forBob.body.assignee.username, 'bob');
+  assert.equal(forBob.body.reporter.username, 'alice');
+  for (const wrong of [99999999, 0, -1, 1.5, 'bob', String(bob.id), true]) {
+    assert.equal((await assign('alice', wrong)).status, 400, String(wrong));
+  }
+  assert.equal((await call('alice', 'POST', `/api/projects/${p.body.id}/bugs`, { title: 'x', assignee_id: 99999999 })).status, 400);
+  assert.equal((await call('alice', 'PATCH', '/api/bugs/99999999', { assignee_id: bob.id })).status, 404);
+  assert.equal((await call('alice', 'POST', `/api/bugs/${b.body.id}/assign`)).body.assignee.username, 'alice');
+  assert.equal((await assign('alice', bob.id)).body.assignee.username, 'bob');
 
   const st = await call('bob', 'PATCH', `/api/bugs/${b.body.id}`, { status: 'in_progress' });
   assert.equal(st.body.status, 'in_progress');
@@ -157,9 +168,9 @@ test('full flow: project, typed issues, assign, status, comments, pages', async 
 
   // filters
   const ids = async (q) => (await call('bob', 'GET', `/api/bugs${q}`)).body.map((x) => x.id).sort();
-  assert.deepEqual(await ids('?assignee=me'), [b.body.id]);
+  assert.deepEqual(await ids('?assignee=me&status=open,in_progress'), [b.body.id]);
   assert.deepEqual(await ids('?type=design'), [d.body.id]);
-  assert.deepEqual(await ids('?type=bug,design'), [b.body.id, d.body.id].sort());
+  assert.deepEqual(await ids('?type=bug,design&status=open,in_progress'), [b.body.id, d.body.id].sort());
   assert.deepEqual(await ids('?status=open,in_progress&priority=critical'), [b.body.id]);
   assert.deepEqual(await ids('?q=CRASH'), [b.body.id]);
   assert.deepEqual(await ids('?q=%25'), [], '% is matched literally');
@@ -177,7 +188,7 @@ test('full flow: project, typed issues, assign, status, comments, pages', async 
   assert.equal((await call('bob', 'DELETE', `/api/comments/${c.body.id}`)).status, 403);
   assert.equal((await call('alice', 'DELETE', `/api/comments/${c.body.id}`)).status, 204);
 
-  assert.equal((await call('bob', 'POST', `/api/bugs/${b.body.id}/unassign`)).body.assignee, null);
+  assert.equal((await call('alice', 'POST', `/api/bugs/${b.body.id}/unassign`)).body.assignee, null);
   const edit = await call('alice', 'PATCH', `/api/projects/${p.body.id}`, { name: 'API v2' });
   assert.equal(edit.body.name, 'API v2');
 
@@ -424,7 +435,7 @@ test('connector: personal token, tools, revoke', async () => {
   assert.equal(bug.assignee, null);
 
   // A similar title is held back until the user says that it is different.
-  const again = { project: 'WebShop', title: 'Patna district page shows a 502 error', description: '', assign_to_me: true, type: 'task' };
+  const again = { project: 'WebShop', title: 'Patna district page shows a 502 error', description: '', assignee: 'me', type: 'task' };
   const held = await tool('create_bug', again);
   assert.match(held.text, new RegExp(`^NOT SAVED[^]*#${bugId} `));
   const count = async () => (await call('dana', 'GET', `/api/bugs?project=${project.id}`)).body.length;
@@ -433,13 +444,23 @@ test('connector: personal token, tools, revoke', async () => {
   assert.match((await tool('create_bug', { project: 'WebShop', title: 'Dark mode', description: '', type: 'feature' })).text, /^Saved/);
   assert.equal(await count(), 3);
 
+  // Claude can assign another user by username.
+  await call('gita', 'GET', '/api/me');
+  const forGita = { project: 'WebShop', title: 'Footer link broken', description: '', assignee: '@Gita' };
+  const nobody = await tool('create_bug', { ...forGita, assignee: 'nobody' });
+  assert.equal(nobody.isError, true);
+  assert.match(nobody.text, /^NOT SAVED\. No user "nobody"\. Users: .*gita/);
+  assert.equal(await count(), 3);
+  assert.match((await tool('create_bug', forGita)).text, /^Saved: .*assigned to gita/);
+  assert.equal(await count(), 4);
+
   // Mistakes come back as readable errors and save nothing.
   const wrong = await tool('create_bug', { project: 'Shop', title: 'x y z', description: '' });
   assert.equal(wrong.isError, true);
   assert.match(wrong.text, /No project "Shop"\. Projects: .*WebShop/);
   assert.equal((await tool('create_bug', { project: 'WebShop', title: 'x', description: '', type: 'epic' })).isError, true);
   assert.equal((await tool('create_bug', { project: 'WebShop', title: '   ', description: '' })).isError, true);
-  assert.equal(await count(), 3);
+  assert.equal(await count(), 4);
 
   assert.match((await tool('search_bugs', { query: 'patna', project: 'WebShop' })).text, /502/);
   assert.equal((await tool('search_bugs', { assigned_to_me: true })).text.split('\n').length, 1);

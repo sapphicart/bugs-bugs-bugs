@@ -69,6 +69,21 @@ export function asObject(body: unknown): Record<string, unknown> {
   return body as Record<string, unknown>;
 }
 
+// Any user can assign a bug to any user. null: nobody.
+function assigneeId(v: unknown): number | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== 'number') throw bad('assignee_id must be a user id or null');
+  return parseId(v, 'assignee_id');
+}
+
+function unknownAssignee(err: unknown): never {
+  const e = err as { code?: string; constraint?: string } | null;
+  if (e?.code === '23503' && e.constraint === 'bugs_assignee_id_fkey') {
+    throw bad('The assignee is not a user of the bug tracker');
+  }
+  throw err;
+}
+
 function uniqueViolation(err: unknown, message: string): never {
   if (err && typeof err === 'object' && (err as { code?: string }).code === '23505') {
     throw new HttpError(409, message);
@@ -309,13 +324,12 @@ export async function createBug(user: User, projectId: number, body: unknown): P
   const type = oneOf(b.type, 'type', TYPES) ?? 'bug';
   const status = oneOf(b.status, 'status', STATUSES) ?? 'open';
   const priority = oneOf(b.priority, 'priority', PRIORITIES) ?? 'medium';
-  if (b.assign_to_me !== undefined && typeof b.assign_to_me !== 'boolean') throw bad('assign_to_me must be true or false');
   const { rows } = await query<{ id: number }>(
     `INSERT INTO {schema}.bugs (project_id, title, description, type, status, priority, reporter_id, assignee_id)
      SELECT $1, $2, $3, $4, $5, $6, $7, $8 WHERE EXISTS (SELECT 1 FROM {schema}.projects WHERE id = $1)
      RETURNING id`,
-    [projectId, title, description, type, status, priority, user.id, b.assign_to_me === true ? user.id : null],
-  );
+    [projectId, title, description, type, status, priority, user.id, assigneeId(b.assignee_id)],
+  ).catch(unknownAssignee);
   if (!rows[0]) throw notFound('Project');
   return getBug(rows[0].id);
 }
@@ -353,31 +367,18 @@ export async function updateBug(id: number, body: unknown): Promise<Bug> {
   if (b.type !== undefined) add('type', oneOf(b.type, 'type', TYPES));
   if (b.status !== undefined) add('status', oneOf(b.status, 'status', STATUSES));
   if (b.priority !== undefined) add('priority', oneOf(b.priority, 'priority', PRIORITIES));
+  if (b.assignee_id !== undefined) add('assignee_id', assigneeId(b.assignee_id));
   if (!sets.length) throw bad('Nothing to change');
   vals.push(id);
   const { rowCount } = await query(
-    `UPDATE {schema}.bugs SET ${sets.join(', ')}, updated_at = now() WHERE id = $${vals.length}`, vals);
+    `UPDATE {schema}.bugs SET ${sets.join(', ')}, updated_at = now() WHERE id = $${vals.length}`, vals)
+    .catch(unknownAssignee);
   if (!rowCount) throw notFound('Bug');
   return getBug(id);
 }
 
-// Self-assignment only: a user can take a bug, or drop a bug assigned to them.
-export async function assignToMe(user: User, id: number): Promise<Bug> {
-  const { rowCount } = await query(
-    'UPDATE {schema}.bugs SET assignee_id = $1, updated_at = now() WHERE id = $2', [user.id, id]);
-  if (!rowCount) throw notFound('Bug');
-  return getBug(id);
-}
-
-export async function unassignMe(user: User, id: number): Promise<Bug> {
-  const { rowCount } = await query(
-    'UPDATE {schema}.bugs SET assignee_id = NULL, updated_at = now() WHERE id = $1 AND assignee_id = $2', [id, user.id]);
-  if (!rowCount) {
-    await getBug(id); // 404 when the bug does not exist
-    throw new HttpError(403, 'Only the assignee can unassign this bug');
-  }
-  return getBug(id);
-}
+export const assignToMe = (user: User, id: number) => updateBug(id, { assignee_id: user.id });
+export const unassign = (id: number) => updateBug(id, { assignee_id: null });
 
 // ---------- comments ----------
 

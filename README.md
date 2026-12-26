@@ -12,7 +12,8 @@ PostgreSQL. Users sign in with [authentik](https://goauthentik.io/).
   - Priorities: Low, Medium, High, Critical.
 - A dashboard: a board with one column for each status, and counts for each priority and each type.
 - Filters: project, type, status, priority, assignee and text search.
-- Assignment: a user can assign an issue to themselves. Only the assignee can remove the assignment.
+- Assignment: each user can assign an issue to any user, or remove the assignment. A person is in the list after
+  their first sign-in.
 - Comments on issues. Only the author can delete a comment.
 - Light and dark colours.
 - A connector for Claude: users tell Claude about a problem in a chat, and Claude files the issue.

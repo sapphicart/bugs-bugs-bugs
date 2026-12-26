@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { getUser, orNotFound } from '@/lib/session';
-import { getBugDetail, parseId } from '@/lib/service';
+import { getBugDetail, listUsers, parseId } from '@/lib/service';
 import { userName } from '@/lib/format';
 import { PriorityTag, StatusBadge, TypeTag } from '@/components/badges';
 import { BugControls } from '@/components/BugControls';
@@ -19,7 +19,7 @@ export default async function BugPage(props: PageProps<'/bugs/[id]'>) {
   } catch {
     notFound();
   }
-  const bug = await orNotFound(getBugDetail(bugId));
+  const [bug, users] = await Promise.all([orNotFound(getBugDetail(bugId)), listUsers()]);
 
   return (
     <div className="flex flex-col gap-4">
@@ -52,7 +52,8 @@ export default async function BugPage(props: PageProps<'/bugs/[id]'>) {
         status={bug.status}
         priority={bug.priority}
         type={bug.type}
-        assignee={bug.assignee ? { id: bug.assignee.id, name: userName(bug.assignee) } : null}
+        assigneeId={bug.assignee?.id ?? null}
+        users={users}
         meId={user.id}
       />
 

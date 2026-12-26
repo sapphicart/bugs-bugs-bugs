@@ -12,7 +12,7 @@ import { config } from './config';
 import { userFromToken } from './tokens';
 import { BASE_PATH, PRIORITIES, STATUSES, TYPES } from './constants';
 import {
-  HttpError, createBug, listBugs, listProjects, similarBugs, upsertUser, type Bug, type Project, type User,
+  HttpError, createBug, listBugs, listProjects, listUsers, similarBugs, upsertUser, type Bug, type Project, type User,
 } from './service';
 
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource/mcp';
@@ -103,6 +103,18 @@ async function findProject(name: string): Promise<Project> {
     : 'There are no projects yet. The user must create one in the bug tracker first.');
 }
 
+async function findAssignee(user: User, name: string): Promise<number> {
+  const want = name.trim().replace(/^@/, '').toLowerCase();
+  if (want === 'me') return user.id;
+  const all = await listUsers();
+  const exact = all.find((u) => u.username.toLowerCase() === want);
+  if (exact) return exact.id;
+  const byName = all.filter((u) => u.display_name?.toLowerCase() === want);
+  if (byName.length === 1) return byName[0].id;
+  throw new HttpError(404, `NOT SAVED. No user "${name}". Users: ${all.map((u) => u.username).join(', ')}. `
+    + 'A person is in this list after their first sign-in. If no user is clearly right, ask the user.');
+}
+
 export function buildMcpServer(user: User, base: string): McpServer {
   const server = new McpServer({ name: 'bug-tracker', version: '1.0.0' }, { instructions: INSTRUCTIONS });
   const line = (b: Bug) =>
@@ -156,12 +168,14 @@ export function buildMcpServer(user: User, base: string): McpServer {
       type: z.enum(TYPES).default('bug'),
       priority: z.enum(PRIORITIES).default('medium').describe(
         'critical: data loss, security, or unusable for all; high: a main function is broken; medium: normal; low: small or cosmetic'),
-      assign_to_me: z.boolean().default(false).describe('True only if the user says that they will work on it'),
+      assignee: z.string().min(1).max(200).optional().describe(
+        'Username of the person who will work on it, or "me" for the user. Only if the user says who; otherwise leave it out'),
       allow_similar: z.boolean().default(false).describe('True only after the user said that it is not the same as the similar issues'),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, (a) => run(async () => {
     const project = await findProject(a.project);
+    const assignee = a.assignee ? await findAssignee(user, a.assignee) : null;
     if (!a.allow_similar) {
       const similar = await similarBugs(project.id, a.title);
       if (similar.length) {
@@ -170,7 +184,7 @@ export function buildMcpServer(user: User, base: string): McpServer {
       }
     }
     const bug = await createBug(user, project.id, {
-      title: a.title, description: a.description, type: a.type, priority: a.priority, assign_to_me: a.assign_to_me,
+      title: a.title, description: a.description, type: a.type, priority: a.priority, assignee_id: assignee,
     });
     return `Saved: ${line(bug)}`;
   }));

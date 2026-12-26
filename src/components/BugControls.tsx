@@ -1,6 +1,7 @@
 'use client';
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import { AssigneeOptions, type UserOption } from './AssigneeOptions';
 import { api } from '@/lib/client-api';
 import {
   PRIORITIES, PRIORITY_LABEL, STATUSES, STATUS_LABEL, TYPES, TYPE_LABEL,
@@ -12,11 +13,12 @@ interface Props {
   status: Status;
   priority: Priority;
   type: BugType;
-  assignee: { id: number; name: string } | null;
+  assigneeId: number | null;
+  users: UserOption[];
   meId: number;
 }
 
-export function BugControls({ bugId, status, priority, type, assignee, meId }: Props) {
+export function BugControls({ bugId, status, priority, type, assigneeId, users, meId }: Props) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -34,8 +36,7 @@ export function BugControls({ bugId, status, priority, type, assignee, meId }: P
       setBusy(false);
     }
   }
-  const patch = (change: Record<string, string>) => run(() => api('PATCH', `/api/bugs/${bugId}`, change));
-  const mine = assignee?.id === meId;
+  const patch = (change: Record<string, string | number | null>) => run(() => api('PATCH', `/api/bugs/${bugId}`, change));
 
   // key={value}: after a refresh, the select shows the saved value (also after a failed save).
   return (
@@ -61,15 +62,19 @@ export function BugControls({ bugId, status, priority, type, assignee, meId }: P
           {TYPES.map((t) => <option key={t} value={t}>{TYPE_LABEL[t]}</option>)}
         </select>
       </label>
-      <div className="flex flex-col gap-1">
-        <span className="label">Assignee</span>
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          {assignee ? <span>{assignee.name}</span> : <span className="text-muted">Unassigned</span>}
-          <button type="button" disabled={busy} className={`btn btn-sm ${mine ? '' : 'btn-primary'}`}
-            onClick={() => run(() => api('POST', `/api/bugs/${bugId}/${mine ? 'unassign' : 'assign'}`))}>
-            {mine ? 'Unassign me' : assignee ? 'Take over' : 'Assign to me'}
+      <div className="flex min-w-0 flex-col items-start gap-2">
+        <label className="flex w-full flex-col gap-1">
+          <span className="label">Assignee</span>
+          <select key={assigneeId ?? 'none'} aria-label="Assignee" defaultValue={assigneeId ?? ''} disabled={busy} className="field w-full"
+            onChange={(e) => patch({ assignee_id: e.target.value ? Number(e.target.value) : null })}>
+            <AssigneeOptions users={users} meId={meId} />
+          </select>
+        </label>
+        {assigneeId !== meId && (
+          <button type="button" disabled={busy} className="btn btn-sm" onClick={() => patch({ assignee_id: meId })}>
+            Assign to me
           </button>
-        </div>
+        )}
       </div>
       {error && <p role="alert" className="col-span-full text-sm text-red-600 dark:text-red-400">{error}</p>}
     </div>

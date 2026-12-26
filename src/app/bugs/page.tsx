@@ -38,7 +38,7 @@ export default async function BugsPage(props: PageProps<'/bugs'>) {
           <h1 className="text-2xl font-bold">{values.assignee === 'me' ? 'My issues' : 'All issues'}</h1>
           {count && <p className="text-sm text-muted">{count}</p>}
         </div>
-        <NewBugButton projects={projects.map((p) => ({ id: p.id, name: p.name }))} />
+        <NewBugButton projects={projects.map((p) => ({ id: p.id, name: p.name }))} users={users} meId={user.id} />
       </div>
       <Filters path="/bugs" values={values} users={users} />
       {bugs

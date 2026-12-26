@@ -1,6 +1,6 @@
 import { getUser, type SearchParams } from '@/lib/session';
 import {
-  HttpError, type Bug, getterFromSearchParams, listBugs, listProjects, parseBugFilters,
+  HttpError, type Bug, getterFromSearchParams, listBugs, listProjects, listUsers, parseBugFilters,
 } from '@/lib/service';
 import { STATUSES, type Status } from '@/lib/constants';
 import { Board } from '@/components/Board';
@@ -17,7 +17,7 @@ export default async function DashboardPage(props: PageProps<'/'>) {
   const only = (k: string) => (['project', 'type', 'status', 'priority'].includes(k) ? get(k) : undefined);
   const values = { project: get('project') ?? '', type: split(get('type')), status: split(get('status')), priority: split(get('priority')) };
 
-  const projects = await listProjects();
+  const [projects, users] = await Promise.all([listProjects(), listUsers()]);
   let bugs: Bug[] | null = null;
   let statuses: readonly Status[] = STATUSES;
   let filterError: string | null = null;
@@ -36,7 +36,7 @@ export default async function DashboardPage(props: PageProps<'/'>) {
         <h1 className="text-2xl font-bold">Dashboard</h1>
         <div className="flex items-center gap-2">
           <DashboardFilter path="/" values={values} projects={projects.map((p) => ({ id: p.id, name: p.name }))} />
-          <NewBugButton projects={projects.map((p) => ({ id: p.id, name: p.name }))} />
+          <NewBugButton projects={projects.map((p) => ({ id: p.id, name: p.name }))} users={users} meId={user.id} />
         </div>
       </div>
       {bugs
