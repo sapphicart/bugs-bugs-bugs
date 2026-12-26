@@ -42,6 +42,29 @@ export async function readJson(req: NextRequest): Promise<unknown> {
   }
 }
 
+// Reads a binary body. Stops as soon as it is larger than max, also when content-length is missing.
+export async function readBytes(req: NextRequest, max: number): Promise<Uint8Array<ArrayBuffer>> {
+  const tooLarge = () => new HttpError(413, `The file is larger than ${Math.floor(max / 1024 / 1024)} MB`);
+  if (Number(req.headers.get('content-length') || 0) > max) throw tooLarge();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = req.body?.getReader();
+  while (reader) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel();
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) { all.set(c, at); at += c.byteLength; }
+  return all;
+}
+
 type Handler<C> = (req: NextRequest, user: User, ctx: C) => Promise<Response>;
 
 // Wraps an API route handler: CSRF check, sign-in check, error handling.

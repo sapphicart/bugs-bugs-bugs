@@ -4,16 +4,18 @@ import { useRouter } from 'next/navigation';
 import { api } from '@/lib/client-api';
 import { PRIORITIES, PRIORITY_LABEL, TYPES, TYPE_LABEL } from '@/lib/constants';
 import { AssigneeOptions, type UserOption } from './AssigneeOptions';
+import { ImageField, useImages } from './ImageField';
 import { Field, FormError, Modal } from './Modal';
 
 interface ProjectOption { id: number; name: string }
 
-export function NewBugButton({ projectId, projects, users, meId }: {
-  projectId?: number; projects?: ProjectOption[]; users: UserOption[]; meId: number;
+export function NewBugButton({ projectId, projects, users, meId, allowImages }: {
+  projectId?: number; projects?: ProjectOption[]; users: UserOption[]; meId: number; allowImages: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const images = useImages(allowImages);
   const router = useRouter();
   const noProjects = !projectId && (!projects || projects.length === 0);
 
@@ -30,7 +32,9 @@ export function NewBugButton({ projectId, projects, users, meId }: {
         type: fd.get('type'),
         priority: fd.get('priority'),
         assignee_id: fd.get('assignee') ? Number(fd.get('assignee')) : null,
+        image_ids: images.ids,
       });
+      images.reset();
       setOpen(false);
       router.push(`/bugs/${bug.id}`);
       router.refresh();
@@ -48,8 +52,8 @@ export function NewBugButton({ projectId, projects, users, meId }: {
         onClick={() => { setError(null); setOpen(true); }}>
         + Create issue
       </button>
-      <Modal open={open} onClose={() => setOpen(false)} title="Create issue">
-        <form onSubmit={submit} className="flex flex-col gap-3">
+      <Modal open={open} onClose={() => { images.cancel(); setOpen(false); }} title="Create issue">
+        <form onSubmit={submit} {...images.formProps} className="flex flex-col gap-3">
           {!projectId && (
             <Field label="Project">
               <select name="project" required className="field">
@@ -76,6 +80,7 @@ export function NewBugButton({ projectId, projects, users, meId }: {
             <textarea name="description" maxLength={20000} rows={5} className="field"
               placeholder="Steps to reproduce, expected result, actual result" />
           </Field>
+          <ImageField images={images} />
           <Field label="Assignee">
             <select name="assignee" defaultValue="" className="field">
               <AssigneeOptions users={users} meId={meId} />
@@ -84,7 +89,7 @@ export function NewBugButton({ projectId, projects, users, meId }: {
           <FormError message={error} />
           <div className="flex justify-end gap-2">
             <button type="button" className="btn" onClick={() => setOpen(false)} disabled={busy}>Cancel</button>
-            <button type="submit" className="btn btn-primary" disabled={busy}>Create</button>
+            <button type="submit" className="btn btn-primary" disabled={busy || images.uploading}>Create</button>
           </div>
         </form>
       </Modal>
@@ -92,7 +97,10 @@ export function NewBugButton({ projectId, projects, users, meId }: {
   );
 }
 
-export function EditBugButton({ bug }: { bug: { id: number; title: string; description: string } }) {
+export function EditBugButton({ bug, allowImages }: {
+  bug: { id: number; title: string; description: string; images: number[] }; allowImages: boolean;
+}) {
+  const images = useImages(allowImages, bug.images);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -103,7 +111,13 @@ export function EditBugButton({ bug }: { bug: { id: number; title: string; descr
     setBusy(true);
     setError(null);
     try {
-      await api('PATCH', `/api/bugs/${bug.id}`, { title: fd.get('title'), description: fd.get('description') });
+      await api('PATCH', `/api/bugs/${bug.id}`, {
+        title: fd.get('title'),
+        description: fd.get('description'),
+        add_image_ids: images.addedIds,
+        remove_image_ids: images.removedIds,
+      });
+      images.reset();
       setOpen(false);
       router.refresh();
     } catch (err) {
@@ -114,19 +128,20 @@ export function EditBugButton({ bug }: { bug: { id: number; title: string; descr
   }
   return (
     <>
-      <button type="button" className="btn" onClick={() => { setError(null); setOpen(true); }}>Edit</button>
-      <Modal open={open} onClose={() => setOpen(false)} title={`Edit #${bug.id}`}>
-        <form onSubmit={submit} className="flex flex-col gap-3">
+      <button type="button" className="btn" onClick={() => { setError(null); images.reset(bug.images); setOpen(true); }}>Edit</button>
+      <Modal open={open} onClose={() => { images.cancel(); setOpen(false); }} title={`Edit #${bug.id}`}>
+        <form onSubmit={submit} {...images.formProps} className="flex flex-col gap-3">
           <Field label="Title">
             <input name="title" required maxLength={200} defaultValue={bug.title} className="field" autoFocus />
           </Field>
           <Field label="Description">
             <textarea name="description" maxLength={20000} rows={8} defaultValue={bug.description} className="field" />
           </Field>
+          <ImageField images={images} />
           <FormError message={error} />
           <div className="flex justify-end gap-2">
             <button type="button" className="btn" onClick={() => setOpen(false)} disabled={busy}>Cancel</button>
-            <button type="submit" className="btn btn-primary" disabled={busy}>Save</button>
+            <button type="submit" className="btn btn-primary" disabled={busy || images.uploading}>Save</button>
           </div>
         </form>
       </Modal>

@@ -4,6 +4,7 @@ import {
 } from '@/lib/service';
 import { STATUSES, type Status } from '@/lib/constants';
 import { Board } from '@/components/Board';
+import { storageEnabled } from '@/lib/storage';
 import { NewBugButton } from '@/components/BugButtons';
 import { DashboardFilter } from '@/components/DashboardFilter';
 
@@ -36,7 +37,7 @@ export default async function DashboardPage(props: PageProps<'/'>) {
         <h1 className="text-2xl font-bold">Dashboard</h1>
         <div className="flex items-center gap-2">
           <DashboardFilter path="/" values={values} projects={projects.map((p) => ({ id: p.id, name: p.name }))} />
-          <NewBugButton projects={projects.map((p) => ({ id: p.id, name: p.name }))} users={users} meId={user.id} />
+          <NewBugButton projects={projects.map((p) => ({ id: p.id, name: p.name }))} users={users} meId={user.id} allowImages={storageEnabled()} />
         </div>
       </div>
       {bugs

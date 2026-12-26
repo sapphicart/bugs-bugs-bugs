@@ -101,10 +101,10 @@ export async function query<T = Row>(sql: string, values: unknown[] = []): Promi
   return s.pool.query<T & pg.QueryResultRow>(qualify(sql, config().dbSchema), values);
 }
 
+export type Query = <T = Row>(sql: string, values?: unknown[]) => Promise<pg.QueryResult<T & pg.QueryResultRow>>;
+
 // Runs fn in one transaction. q() inside fn uses the same connection.
-export async function transaction<R>(
-  fn: (q: <T = Row>(sql: string, values?: unknown[]) => Promise<pg.QueryResult<T & pg.QueryResultRow>>) => Promise<R>,
-): Promise<R> {
+export async function transaction<R>(fn: (q: Query) => Promise<R>): Promise<R> {
   const s = state();
   await s.ready;
   const schema = config().dbSchema;

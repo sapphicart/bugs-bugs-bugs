@@ -30,6 +30,12 @@ export const TYPE_LABEL: Record<BugType, string> = {
   task: 'Task',
 };
 
+// Images on descriptions and comments. Keep IMAGE_TYPES in sync with db/schema.sql.
+export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const;
+export type ImageType = (typeof IMAGE_TYPES)[number];
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+export const MAX_IMAGES = 10; // on one description or comment
+
 // Header that every state-changing request must carry (CSRF protection).
 export const CSRF_HEADER = 'x-requested-with';
 export const CSRF_VALUE = 'bugtracker';

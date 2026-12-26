@@ -1,7 +1,9 @@
 import 'server-only';
 import { query, transaction } from './db';
+import { attachImages, parseImageIds } from './images';
+import { deleteObjects } from './storage';
 import {
-  PRIORITIES, STATUSES, TYPES,
+  MAX_IMAGES, PRIORITIES, STATUSES, TYPES,
   type BugType, type Priority, type Status,
 } from './constants';
 
@@ -18,8 +20,9 @@ export interface Bug {
   type: BugType; status: Status; priority: Priority; created_at: string; updated_at: string;
   reporter: UserRef; assignee: UserRef | null; comment_count: number;
 }
-export interface Comment { id: number; body: string; created_at: string; author: UserRef }
-export interface BugDetail extends Bug { comments: Comment[] }
+// images: ids for /api/images/:id
+export interface Comment { id: number; body: string; created_at: string; author: UserRef; images: number[] }
+export interface BugDetail extends Bug { images: number[]; comments: Comment[] }
 export interface Dashboard {
   status: Record<Status, number>;
   open_by_priority: Record<Priority, number>;
@@ -310,11 +313,16 @@ export async function getBug(id: number): Promise<Bug> {
 
 export async function getBugDetail(id: number): Promise<BugDetail> {
   const bug = await getBug(id);
-  const { rows } = await query<Comment>(
-    `SELECT c.id, c.body, c.created_at, ${USER_JSON('u')} AS author
-       FROM {schema}.comments c JOIN {schema}.users u ON u.id = c.author_id
-      WHERE c.bug_id = $1 ORDER BY c.created_at, c.id`, [id]);
-  return { ...bug, comments: rows };
+  const [comments, images] = await Promise.all([
+    query<Omit<Comment, 'images'>>(
+      `SELECT c.id, c.body, c.created_at, ${USER_JSON('u')} AS author
+         FROM {schema}.comments c JOIN {schema}.users u ON u.id = c.author_id
+        WHERE c.bug_id = $1 ORDER BY c.created_at, c.id`, [id]),
+    query<{ id: number; comment_id: number | null }>(
+      'SELECT id, comment_id FROM {schema}.images WHERE bug_id = $1 ORDER BY id', [id]),
+  ]);
+  const imagesOf = (commentId: number | null) => images.rows.filter((i) => i.comment_id === commentId).map((i) => i.id);
+  return { ...bug, images: imagesOf(null), comments: comments.rows.map((c) => ({ ...c, images: imagesOf(c.id) })) };
 }
 
 export async function createBug(user: User, projectId: number, body: unknown): Promise<Bug> {
@@ -324,14 +332,19 @@ export async function createBug(user: User, projectId: number, body: unknown): P
   const type = oneOf(b.type, 'type', TYPES) ?? 'bug';
   const status = oneOf(b.status, 'status', STATUSES) ?? 'open';
   const priority = oneOf(b.priority, 'priority', PRIORITIES) ?? 'medium';
-  const { rows } = await query<{ id: number }>(
-    `INSERT INTO {schema}.bugs (project_id, title, description, type, status, priority, reporter_id, assignee_id)
-     SELECT $1, $2, $3, $4, $5, $6, $7, $8 WHERE EXISTS (SELECT 1 FROM {schema}.projects WHERE id = $1)
-     RETURNING id`,
-    [projectId, title, description, type, status, priority, user.id, assigneeId(b.assignee_id)],
-  ).catch(unknownAssignee);
-  if (!rows[0]) throw notFound('Project');
-  return getBug(rows[0].id);
+  const assignee = assigneeId(b.assignee_id);
+  const images = parseImageIds(b.image_ids, 'image_ids');
+  const id = await transaction(async (q) => {
+    const { rows } = await q<{ id: number }>(
+      `INSERT INTO {schema}.bugs (project_id, title, description, type, status, priority, reporter_id, assignee_id)
+       SELECT $1, $2, $3, $4, $5, $6, $7, $8 WHERE EXISTS (SELECT 1 FROM {schema}.projects WHERE id = $1)
+       RETURNING id`,
+      [projectId, title, description, type, status, priority, user.id, assignee]);
+    if (!rows[0]) throw notFound('Project');
+    await attachImages(q, user, images, rows[0].id, null);
+    return rows[0].id;
+  }).catch(unknownAssignee);
+  return getBug(id);
 }
 
 const STOP_WORDS = new Set(['the', 'and', 'for', 'with', 'from', 'that', 'this', 'when', 'not', 'does', 'are', 'was', 'has', 'have']);
@@ -357,7 +370,7 @@ export async function similarBugs(projectId: number, title: string): Promise<Bug
     .map((x) => x.bug);
 }
 
-export async function updateBug(id: number, body: unknown): Promise<Bug> {
+export async function updateBug(user: User, id: number, body: unknown): Promise<Bug> {
   const b = asObject(body);
   const sets: string[] = [];
   const vals: unknown[] = [];
@@ -368,31 +381,51 @@ export async function updateBug(id: number, body: unknown): Promise<Bug> {
   if (b.status !== undefined) add('status', oneOf(b.status, 'status', STATUSES));
   if (b.priority !== undefined) add('priority', oneOf(b.priority, 'priority', PRIORITIES));
   if (b.assignee_id !== undefined) add('assignee_id', assigneeId(b.assignee_id));
-  if (!sets.length) throw bad('Nothing to change');
+  // Images of the description. Two lists of changes, so that two people who edit at once keep each other's images.
+  const addImages = parseImageIds(b.add_image_ids, 'add_image_ids');
+  const removeImages = parseImageIds(b.remove_image_ids, 'remove_image_ids');
+  if (!sets.length && !addImages.length && !removeImages.length) throw bad('Nothing to change');
   vals.push(id);
-  const { rowCount } = await query(
-    `UPDATE {schema}.bugs SET ${sets.join(', ')}, updated_at = now() WHERE id = $${vals.length}`, vals)
-    .catch(unknownAssignee);
-  if (!rowCount) throw notFound('Bug');
+  const removed = await transaction(async (q) => {
+    const { rowCount } = await q(
+      `UPDATE {schema}.bugs SET ${[...sets, 'updated_at = now()'].join(', ')} WHERE id = $${vals.length}`, vals);
+    if (!rowCount) throw notFound('Bug');
+    const gone = removeImages.length ? await q<{ object_key: string }>(
+      `DELETE FROM {schema}.images WHERE id = ANY($1::bigint[]) AND bug_id = $2 AND comment_id IS NULL
+       RETURNING object_key`, [removeImages, id]) : null;
+    if (addImages.length) {
+      await attachImages(q, user, addImages, id, null);
+      const { rows } = await q<{ n: number }>(
+        'SELECT count(*) AS n FROM {schema}.images WHERE bug_id = $1 AND comment_id IS NULL', [id]);
+      if (rows[0].n > MAX_IMAGES) throw bad(`At most ${MAX_IMAGES} images are allowed`);
+    }
+    return gone?.rows.map((r) => r.object_key) ?? [];
+  }).catch(unknownAssignee);
+  await deleteObjects(removed);
   return getBug(id);
 }
 
-export const assignToMe = (user: User, id: number) => updateBug(id, { assignee_id: user.id });
-export const unassign = (id: number) => updateBug(id, { assignee_id: null });
+export const assignToMe = (user: User, id: number) => updateBug(user, id, { assignee_id: user.id });
+export const unassign = (user: User, id: number) => updateBug(user, id, { assignee_id: null });
 
 // ---------- comments ----------
 
 export async function addComment(user: User, bugId: number, body: unknown): Promise<Comment> {
-  const textBody = text(asObject(body).body, 'body', 10000, true)!;
+  const b = asObject(body);
+  const images = parseImageIds(b.image_ids, 'image_ids');
+  // An image alone is enough; without one, the text is necessary.
+  const textBody = text(b.body, 'body', 10000, !images.length) ?? '';
   return transaction(async (q) => {
     const ins = await q<{ id: number; body: string; created_at: string }>(
       `INSERT INTO {schema}.comments (bug_id, author_id, body)
        SELECT $1, $2, $3 WHERE EXISTS (SELECT 1 FROM {schema}.bugs WHERE id = $1)
        RETURNING id, body, created_at`, [bugId, user.id, textBody]);
     if (!ins.rows[0]) throw notFound('Bug');
+    await attachImages(q, user, images, bugId, ins.rows[0].id);
     await q('UPDATE {schema}.bugs SET updated_at = now() WHERE id = $1', [bugId]);
     return {
       ...ins.rows[0],
+      images: images.sort((x, y) => x - y),
       author: { id: user.id, username: user.username, display_name: user.display_name },
     };
   });
@@ -402,5 +435,11 @@ export async function deleteComment(user: User, id: number): Promise<void> {
   const { rows } = await query<{ author_id: number }>('SELECT author_id FROM {schema}.comments WHERE id = $1', [id]);
   if (!rows[0]) throw notFound('Comment');
   if (rows[0].author_id !== user.id) throw new HttpError(403, 'Only the author can delete this comment');
-  await query('DELETE FROM {schema}.comments WHERE id = $1 AND author_id = $2', [id, user.id]);
+  const keys = await transaction(async (q) => {
+    const images = await q<{ object_key: string }>(
+      'DELETE FROM {schema}.images WHERE comment_id = $1 RETURNING object_key', [id]);
+    await q('DELETE FROM {schema}.comments WHERE id = $1', [id]);
+    return images.rows.map((r) => r.object_key);
+  });
+  await deleteObjects(keys);
 }

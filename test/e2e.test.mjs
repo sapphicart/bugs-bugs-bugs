@@ -32,10 +32,14 @@ function freePort() {
   });
 }
 
+// Tests never use a real bucket, also when the shell has S3_* variables.
+const NO_STORAGE = Object.fromEntries(
+  ['ENDPOINT', 'REGION', 'BUCKET', 'PREFIX', 'ACCESS_KEY_ID', 'SECRET_ACCESS_KEY'].map((k) => [`S3_${k}`, '']));
+
 async function startApp(env) {
   const port = await freePort();
   const child = spawn(process.execPath, [serverJs], {
-    env: { ...process.env, NODE_ENV: 'production', HOSTNAME: '127.0.0.1', PORT: String(port), DB_SCHEMA: schema, ...env },
+    env: { ...process.env, NODE_ENV: 'production', HOSTNAME: '127.0.0.1', PORT: String(port), DB_SCHEMA: schema, ...NO_STORAGE, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
@@ -78,8 +82,8 @@ test('tables are created in DB_SCHEMA only, without project_groups', async () =>
   const { rows } = await db.query(
     `SELECT table_schema, table_name FROM information_schema.tables
       WHERE table_schema IN ($1, 'public')
-        AND table_name IN ('users', 'project_groups', 'projects', 'bugs', 'comments', 'sessions', 'api_tokens')`, [schema]);
-  assert.deepEqual(rows.map((r) => r.table_name).sort(), ['api_tokens', 'bugs', 'comments', 'projects', 'sessions', 'users']);
+        AND table_name IN ('users', 'project_groups', 'projects', 'bugs', 'comments', 'sessions', 'api_tokens', 'images')`, [schema]);
+  assert.deepEqual(rows.map((r) => r.table_name).sort(), ['api_tokens', 'bugs', 'comments', 'images', 'projects', 'sessions', 'users']);
   assert.ok(rows.every((r) => r.table_schema === schema), JSON.stringify(rows));
 });
 
@@ -528,5 +532,133 @@ test('connector: authentik access token (claude.ai)', async () => {
   } finally {
     idp.closeAllConnections();
     idp.close();
+  }
+});
+
+test('images: upload, attach, show, remove', async () => {
+  // A stand-in for the bucket.
+  const files = new Map();
+  let broken = false;
+  let busy = 0; // the next answers are 503
+  const s3 = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (d) => chunks.push(d));
+    req.on('end', () => {
+      if (!req.headers.authorization?.startsWith('AWS4-HMAC-SHA256 Credential=test-key/')) return res.writeHead(403).end();
+      if (busy > 0) { busy--; return res.writeHead(503).end(); }
+      if (broken) return res.writeHead(403).end();
+      if (req.method === 'PUT' && !req.headers['content-length']) return res.writeHead(411).end(); // as Backblaze B2 does
+      if (req.method === 'PUT') { files.set(req.url, Buffer.concat(chunks)); return res.writeHead(200).end(); }
+      if (req.method === 'DELETE') { files.delete(req.url); return res.writeHead(204).end(); }
+      return files.has(req.url) ? res.writeHead(200).end(files.get(req.url)) : res.writeHead(404).end();
+    });
+  });
+  await new Promise((r) => s3.listen(0, '127.0.0.1', r));
+  const main = base;
+  try {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    const send = (user, body, extra = {}) => fetch(`${base}/api/images`, {
+      method: 'POST', body, headers: { 'x-authentik-username': user, 'x-requested-with': 'bugtracker', 'content-type': 'image/png', ...extra },
+    });
+    const get = (user, id) => fetch(`${base}/api/images/${id}`, { headers: user ? { 'x-authentik-username': user } : {} });
+    const upload = async (user) => {
+      const r = await send(user, png);
+      assert.equal(r.status, 201);
+      return (await r.json()).id;
+    };
+
+    // Without a bucket the app works, but has no images.
+    assert.equal((await send('alice', png)).status, 503);
+
+    // A database from before images: the old rule for comments is replaced at start.
+    await db.query(sql(`ALTER TABLE {schema}.comments DROP CONSTRAINT comments_body_check;
+      ALTER TABLE {schema}.comments ADD CONSTRAINT comments_body_check CHECK (length(btrim(body)) BETWEEN 1 AND 10000)`));
+    ({ base } = await startApp({
+      AUTH_MODE: 'header', S3_ENDPOINT: `http://127.0.0.1:${s3.address().port}`, S3_REGION: 'test', S3_BUCKET: 'bucket',
+      S3_PREFIX: 'some/folder/', S3_ACCESS_KEY_ID: 'test-key', S3_SECRET_ACCESS_KEY: 'test-secret',
+    }));
+
+    // Refused uploads store nothing.
+    assert.equal((await send('alice', '<svg xmlns="http://www.w3.org/2000/svg"><script>x</script></svg>')).status, 415);
+    assert.equal((await send('alice', Buffer.alloc(0))).status, 415);
+    assert.equal((await send('alice', png, { 'x-requested-with': 'x' })).status, 403);
+    assert.equal((await send('alice', Buffer.concat([png, Buffer.alloc(10 * 1024 * 1024)]))).status, 413);
+    assert.equal((await fetch(`${base}/api/images`, { method: 'POST', body: png, headers: { 'x-requested-with': 'bugtracker' } })).status, 401);
+    broken = true;
+    assert.equal((await send('alice', png)).status, 502);
+    broken = false;
+    assert.equal(files.size, 0);
+    assert.equal((await db.query(sql('SELECT 1 FROM {schema}.images'))).rowCount, 0);
+
+    busy = 2; // a busy bucket gets another try: the first upload below still works
+    // Before the issue is saved, only the uploader can see, use or discard an image.
+    const [a, b, c, gone] = [await upload('alice'), await upload('alice'), await upload('alice'), await upload('alice')];
+    assert.ok([...files.keys()].every((k) => new RegExp(`^/bucket/some/folder/${schema}/[0-9a-f-]{36}\\.png$`).test(k)), [...files.keys()].join());
+    assert.equal((await get('alice', a)).status, 200);
+    assert.equal((await get('bob', a)).status, 404);
+    assert.equal((await call('bob', 'DELETE', `/api/images/${gone}`)).status, 404);
+    assert.equal((await call('alice', 'DELETE', `/api/images/${gone}`)).status, 204);
+    assert.equal(files.size, 3);
+
+    const project = (await call('alice', 'POST', '/api/projects', { name: 'Image project' })).body.id;
+    const create = (user, image_ids) => call(user, 'POST', `/api/projects/${project}/bugs`, { title: 'With images', image_ids });
+    assert.equal((await create('bob', [a])).status, 400, 'an image of another user');
+    assert.equal((await create('alice', 'x')).status, 400);
+    assert.equal((await create('alice', Array.from({ length: 11 }, (_, i) => i + 1))).status, 400);
+    assert.equal((await call('alice', 'GET', `/api/bugs?project=${project}`)).body.length, 0, 'a refused issue is not saved');
+
+    const bug = (await create('alice', [a, b])).body.id;
+    const detail = async () => (await call('bob', 'GET', `/api/bugs/${bug}`)).body;
+    assert.deepEqual((await detail()).images, [a, b]);
+    assert.equal((await create('alice', [a])).status, 400, 'an image belongs to one issue');
+    assert.equal((await call('alice', 'DELETE', `/api/images/${a}`)).status, 404, 'a used image is not discarded');
+
+    const shown = await get('bob', a);
+    assert.equal(shown.status, 200);
+    assert.equal(shown.headers.get('content-type'), 'image/png');
+    assert.equal(shown.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(shown.headers.get('cache-control'), /^private/);
+    assert.deepEqual(Buffer.from(await shown.arrayBuffer()), png);
+    assert.equal((await get(null, a)).status, 401);
+
+    // A comment can be only an image.
+    const comment = await call('alice', 'POST', `/api/bugs/${bug}/comments`, { body: '', image_ids: [c] });
+    assert.equal(comment.status, 201);
+    assert.deepEqual(comment.body.images, [c]);
+    assert.equal((await call('alice', 'POST', `/api/bugs/${bug}/comments`, { body: ' ' })).status, 400);
+    assert.deepEqual((await detail()).comments[0].images, [c]);
+    const page = await (await fetch(`${base}/bugs/${bug}`, { headers: { 'x-authentik-username': 'bob' } })).text();
+    for (const id of [a, b, c]) assert.match(page, new RegExp(`src="/api/images/${id}"`));
+
+    // Edit: bob adds one image and removes one. Images of comments are not touched.
+    const d = await upload('bob');
+    const edit = await call('bob', 'PATCH', `/api/bugs/${bug}`, { add_image_ids: [d], remove_image_ids: [a, c] });
+    assert.equal(edit.status, 200);
+    assert.deepEqual((await detail()).images, [b, d]);
+    assert.deepEqual((await detail()).comments[0].images, [c]);
+    assert.equal((await get('bob', a)).status, 404);
+    assert.equal(files.size, 3);
+
+    // Ten at most, also over several edits.
+    const more = [];
+    for (let i = 0; i < 9; i++) more.push(await upload('bob'));
+    assert.equal((await call('bob', 'PATCH', `/api/bugs/${bug}`, { add_image_ids: more })).status, 400);
+    assert.deepEqual((await detail()).images, [b, d]);
+
+    // A deleted comment takes its image with it.
+    assert.equal((await call('alice', 'DELETE', `/api/comments/${comment.body.id}`)).status, 204);
+    assert.equal((await get('alice', c)).status, 404);
+    assert.equal(files.size, 11);
+
+    // The next upload removes uploads that nothing used for a day.
+    await db.query(sql(`UPDATE {schema}.images SET created_at = now() - interval '2 days'`));
+    await upload('bob');
+    for (let i = 0; i < 50 && files.size !== 3; i++) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(files.size, 3, 'two on the issue and the new one');
+    assert.deepEqual((await detail()).images, [b, d]);
+  } finally {
+    base = main;
+    s3.closeAllConnections();
+    s3.close();
   }
 });

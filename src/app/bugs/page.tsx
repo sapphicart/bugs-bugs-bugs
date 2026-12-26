@@ -5,6 +5,7 @@ import {
 import { STATUSES, type Status } from '@/lib/constants';
 import { plural } from '@/lib/format';
 import { Board } from '@/components/Board';
+import { storageEnabled } from '@/lib/storage';
 import { NewBugButton } from '@/components/BugButtons';
 import { Filters } from '@/components/Filters';
 
@@ -38,7 +39,7 @@ export default async function BugsPage(props: PageProps<'/bugs'>) {
           <h1 className="text-2xl font-bold">{values.assignee === 'me' ? 'My issues' : 'All issues'}</h1>
           {count && <p className="text-sm text-muted">{count}</p>}
         </div>
-        <NewBugButton projects={projects.map((p) => ({ id: p.id, name: p.name }))} users={users} meId={user.id} />
+        <NewBugButton projects={projects.map((p) => ({ id: p.id, name: p.name }))} users={users} meId={user.id} allowImages={storageEnabled()} />
       </div>
       <Filters path="/bugs" values={values} users={users} />
       {bugs
