@@ -15,6 +15,8 @@ PostgreSQL. Users sign in with [authentik](https://goauthentik.io/).
 - Assignment: each user can assign an issue to any user, or remove the assignment. A person is in the list after
   their first sign-in.
 - Comments on issues. Only the author can delete a comment.
+- Images on descriptions and comments: select, paste or drop PNG, JPEG, GIF or WebP files. The limits are 10 MB for
+  each image, and 10 images for each description or comment.
 - Light and dark colours.
 - A connector for Claude: users tell Claude about a problem in a chat, and Claude files the issue.
 
@@ -58,6 +60,24 @@ without a page reload.
 - At start, the server writes the database and schema that it uses to the log.
 - Without `DATABASE_URL` or `PGPASSWORD`, the app reads the password from `~/.pgpass`.
 - The `sessions` table keeps only a SHA-256 hash of each sign-in token, not the token.
+
+## Images
+
+The app keeps images in an S3-compatible bucket (for example Backblaze B2). The bucket can be private: the app sends each
+image to the browser itself, and only to signed-in users. Without these variables the app works, but users cannot add images.
+
+| Variable | Value |
+|---|---|
+| `S3_ENDPOINT` | Address of the storage service, for example `https://s3.<region>.example.com` |
+| `S3_REGION` | Region of the bucket |
+| `S3_BUCKET` | Name of the bucket |
+| `S3_PREFIX` | Optional folder in the bucket. It must end with `/` |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | A key that can read, write and delete files in that folder. Keep it secret |
+
+- The files are in `<S3_PREFIX><DB_SCHEMA>/`. Thus development images do not mix with production images.
+- The app deletes the file when a user removes the image or deletes the comment.
+- If a user uploads an image and does not save the form, the app deletes the image later (after one day at the earliest).
+- The app does not change the files. Photos can contain data such as the location where they were taken.
 
 ## Sign-in modes (`AUTH_MODE`)
 
@@ -120,7 +140,8 @@ The `Dockerfile` makes a Next.js standalone image that listens on port 3000. The
 1. Build the image from the `Dockerfile`.
 2. Set `DATABASE_URL` as a secret.
 3. Set the sign-in variables (refer to "Sign-in modes").
-4. Use `/healthz` for the health check.
+4. Set the `S3_*` variables to let users add images (refer to "Images").
+5. Use `/healthz` for the health check.
 
 ## Other variables
 
@@ -153,4 +174,5 @@ the security headers and the `oidc` sign-in against a local stand-in for authent
 - React adds all user text as text, not as HTML. The app sets a Content-Security-Policy and other security headers.
 - Requests that change data must have the header `X-Requested-With: bugtracker`. This stops cross-site request forgery.
 - Personal tokens for Claude work only at `/mcp`. The database keeps only their SHA-256 hash. The owner can revoke a token.
+- The app finds the type of an image from its content, not from its name. It refuses SVG files, because they can contain scripts.
 - All SQL uses parameters. Type, status and priority values are also checked in the database.

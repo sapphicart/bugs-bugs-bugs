@@ -43,10 +43,38 @@ CREATE TABLE IF NOT EXISTS {schema}.comments (
   id         bigserial PRIMARY KEY,
   bug_id     bigint NOT NULL REFERENCES {schema}.bugs(id) ON DELETE CASCADE,
   author_id  bigint NOT NULL REFERENCES {schema}.users(id),
-  body       text NOT NULL CHECK (length(btrim(body)) BETWEEN 1 AND 10000),
+  body       text NOT NULL CONSTRAINT comments_body_check CHECK (length(body) <= 10000),
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS comments_bug_idx ON {schema}.comments (bug_id, created_at);
+
+-- A comment can be only an image, so an empty body is allowed. Older tables still have the stricter rule.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_constraint
+              WHERE conrelid = '{schema}.comments'::regclass AND conname = 'comments_body_check'
+                AND pg_get_constraintdef(oid) LIKE '%btrim%') THEN
+    ALTER TABLE {schema}.comments DROP CONSTRAINT comments_body_check;
+    ALTER TABLE {schema}.comments ADD CONSTRAINT comments_body_check CHECK (length(body) <= 10000);
+  END IF;
+END $$;
+
+-- Images. The files are in the bucket; object_key is the name there.
+-- bug_id NULL: uploaded, but the issue or comment is not saved yet. comment_id NULL: on the description.
+CREATE TABLE IF NOT EXISTS {schema}.images (
+  id           bigserial PRIMARY KEY,
+  uploader_id  bigint NOT NULL REFERENCES {schema}.users(id),
+  bug_id       bigint REFERENCES {schema}.bugs(id) ON DELETE CASCADE,
+  comment_id   bigint REFERENCES {schema}.comments(id) ON DELETE CASCADE,
+  object_key   text NOT NULL UNIQUE,
+  content_type text NOT NULL CHECK (content_type IN ('image/png', 'image/jpeg', 'image/gif', 'image/webp')),
+  size         integer NOT NULL CHECK (size > 0),
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  CHECK (comment_id IS NULL OR bug_id IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS images_bug_idx ON {schema}.images (bug_id);
+CREATE INDEX IF NOT EXISTS images_comment_idx ON {schema}.images (comment_id) WHERE comment_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS images_unused_idx ON {schema}.images (created_at) WHERE bug_id IS NULL;
 
 -- Sign-in sessions (OIDC mode only). Only a SHA-256 hash of the cookie value
 -- is stored, because ws_* databases are readable by the whole team.
